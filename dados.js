@@ -80,9 +80,7 @@ function calcular(salario, v, P = PARAMS) {
   const dsrHE = vlrTHE / P.divDsrHE;
   const calcAcima60 = hora * n(v.heAcima60);
   const dsrAcima60 = calcAcima60 / P.divDsrAcima60;
-  /* 110 = cálculo ÷ cálculo DSR, como descrito. Resulta sempre no divisor (5,2); com zero horas,
-     a divisão seria 0/0, então fica 0 (o print da planilha mostra 0,00). */
-  const premio110 = dsrAcima60 === 0 ? 0 : calcAcima60 / dsrAcima60;
+  const premio110 = calcAcima60 + dsrAcima60;
   const totalKmCom = n(v.prodCafe) + n(v.km) + n(v.comissoes) + n(v.premiosOutros);
   const valor = hora * n(v.nHE103);
   const dsrExtra = valor / P.divDsrHE;
