@@ -93,6 +93,36 @@ function calcular(salario, v, P = PARAMS) {
            totalKmCom, valor, dsrExtra, base, prod117, dsr119, conferencia };
 }
 
+/* ---------- Análise Diretoria ---------- */
+/* INSS do empregado: faixas [teto da faixa, alíquota, parcela a deduzir]; valor = bruto × alíquota − parcela a deduzir.
+   Acima do último teto paga o valor do teto. */
+const TABELA_INSS = [[1621.00, 0.075, 0], [2902.84, 0.09, 24.32], [4354.27, 0.12, 111.40], [8475.55, 0.14, 198.49]];
+function calcularINSS(bruto) {
+  const base = Math.min(Math.max(bruto, 0), TABELA_INSS[TABELA_INSS.length - 1][0]);
+  const [, aliquota, deduzir] = TABELA_INSS.find(([ate]) => base <= ate);
+  return base * aliquota - deduzir;
+}
+
+/* Valor pago = salário + proventos − descontos − INSS. Os proventos usam o "Total km+com+prêmio+prod café" inteiro (prod. café
+   + km + comissões + prêmios outros), sem somar de novo valor, DSR extra, 117 e 119, que já estão dentro dele.
+   Descontos: 442 atrasos = salário/220 × horas; 409 faltas = salário/30 × dias (entram negativos).
+   INSS: calculado sobre o bruto do mês (salário + proventos − atrasos e faltas).
+   O Controle Nice é só texto de conferência: aparece na tela, mas não entra na conta. */
+const RUBRICAS = [["salario", "Salário"], ["he", "Horas Extras / DSR"], ["prodPremio", "Prêmios / Produção"], ["dobras", "Dobras"],
+                  ["comissoes", "Comissões"], ["feriado", "Feriado"], ["descontos", "Descontos (atrasos e faltas)"], ["inss", "INSS"]];
+function rubricas(c, v, salario) { // c = contas (calcular), v = lançamentos
+  const n = (x) => Number(x) || 0, sal = n(salario);
+  const g = {
+    salario: sal,
+    he: c.vlrTHE + c.dsrHE + c.premio110,
+    prodPremio: n(v.prodCafe) + n(v.km) + n(v.premioGranja) + n(v.premiosOutros), // 109 + prod. café + km + prêmios outros
+    dobras: c.dobras114, comissoes: n(v.comissoes), feriado: c.feriado012,
+    descontos: -(sal / PARAMS.horasMes * n(v.atrasos442) + sal / PARAMS.diasMes * n(v.faltas409)),
+  };
+  g.inss = -calcularINSS(Object.values(g).reduce((a, b) => a + b, 0)); // bruto = tudo acima (descontos já negativos)
+  return g;
+}
+
 const Dados = (() => {
   let atual = null; // Guarda os dados do perfil do usuário logado na memória
   let idSessao = null; // id (Auth) de quem entrou NESTA aba, para detectar troca de login em outra aba
@@ -189,7 +219,7 @@ const Dados = (() => {
 
     if (!login || /\s/.test(login)) throw new Error("Informe o login, sem espaços.");
     if (!nome) throw new Error("Informe o nome.");
-    if (!["matriz", "lancador"].includes(u.papel)) throw new Error("Escolha o perfil.");
+    if (!["matriz", "lancador", "diretor"].includes(u.papel)) throw new Error("Escolha o perfil.");
     if (u.papel === "lancador" && !unidade) throw new Error("Informe a unidade (filial) do lançador.");
 
     if (!loginOriginal && !senha) throw new Error("Informe a senha do novo usuário.");
@@ -482,8 +512,57 @@ const Dados = (() => {
     return () => { supabaseClient.removeChannel(canal); };
   }
 
+  /* ---------- Análise Diretoria (só o master e o perfil diretor) ---------- */
+  // Um registro por mês/unidade/funcionário, com as rubricas (g). Mês encerrado lê a foto do fechamento (todos os ativos da época);
+  // mês com lançamentos e ainda aberto é calculado agora com o cadastro atual (previa: true), com todos os ativos da unidade.
+  // TRAVA: mês/unidade só entra (e só soma salário) se tiver algum lançamento COM DADO (texto preenchido ou número diferente de
+  // zero; linhas vazias ou com 0 não contam). Sem isso, mês que ninguém lançou apareceria só com salários.
+  async function painel(comps) {
+    exigirLogin();
+    if (!atual.master && atual.papel !== "diretor") throw new Error("Só o master e o diretor acessam a Análise Diretoria.");
+    const [funcs, lancs, fotos] = await Promise.all([
+      buscarTudo(() => supabaseClient.rpc("listar_funcionarios_matriz").order("codigo")), // salário, para calcular os meses ainda abertos
+      buscarTudo(() => supabaseClient.from("lancamentos").select("competencia, unidade, codigo, tipo, valor")
+        .in("competencia", comps).order("competencia").order("unidade").order("codigo").order("tipo")),
+      buscarTudo(() => supabaseClient.from("fechamentos").select("*")
+        .in("competencia", comps).order("competencia").order("unidade").order("codigo")),
+    ]);
+    const temDado = (tipo, valor) => {
+      const b = String(valor ?? "").trim();
+      return b !== "" && (COLUNAS.find((c) => c.id === tipo)?.un === "t" || Number(b) !== 0);
+    };
+    const lancados = new Set([ // "competência|unidade" que realmente têm lançamento
+      ...lancs.filter((l) => temDado(l.tipo, l.valor)).map((l) => `${l.competencia}|${l.unidade}`),
+      ...fotos.filter((r) => Object.entries(r.valores || {}).some(([t, x]) => temDado(t, x))).map((r) => `${r.competencia}|${r.unidade}`),
+    ]);
+    const vale = (competencia, unidade) => lancados.has(`${competencia}|${unidade}`);
+    const cadastro = Object.fromEntries(funcs.map((f) => [f.codigo, f]));
+    const fixos = new Map(fotos.map((r) => [`${r.competencia}|${r.unidade}|${r.codigo}`, r]));
+    const regs = new Map();
+    const pegar = (competencia, unidade, codigo) => {
+      const k = `${competencia}|${unidade}|${codigo}`;
+      if (!regs.has(k)) regs.set(k, { competencia, unidade, codigo, v: {} });
+      return regs.get(k);
+    };
+    lancs.filter((l) => vale(l.competencia, l.unidade)).forEach((l) => (pegar(l.competencia, l.unidade, l.codigo).v[l.tipo] = l.valor));
+    fotos.filter((r) => vale(r.competencia, r.unidade)).forEach((r) => pegar(r.competencia, r.unidade, r.codigo));
+    const fechados = new Set(fotos.map((r) => `${r.competencia}|${r.unidade}`));
+    lancados.forEach((cu) => {
+      if (fechados.has(cu)) return;
+      const [competencia, unidade] = cu.split("|");
+      funcs.filter((f) => f.ativo && f.unidade === unidade).forEach((f) => pegar(competencia, unidade, f.codigo));
+    });
+    return [...regs.entries()].map(([k, r]) => {
+      const foto = fixos.get(k), f = foto || cadastro[r.codigo] || {};
+      const v = foto ? foto.valores : r.v, salario = Number(f.salario) || 0;
+      const c = foto ? foto.calculos : calcular(salario, v);
+      return { competencia: r.competencia, unidade: r.unidade, codigo: r.codigo, nome: f.nome ?? r.codigo, funcao: f.funcao ?? "",
+               previa: !foto, v, g: rubricas(c, v, salario) };
+    });
+  }
+
   return { 
     aoPerderSessao: aoPerderSessaoDefinir, observar, entrar, sair, sessao, usuarios, salvarUsuario, funcionarios, salvarFuncionario, unidades, carregarUnidades, fechamento,
-    statusPeriodo, statusLinhas, liberar, concluirLinha, encerrarFilial, reabrirFilial, lancamentos, salvarLancamento, log
+    statusPeriodo, statusLinhas, liberar, concluirLinha, encerrarFilial, reabrirFilial, lancamentos, salvarLancamento, log, painel
   };
 })();

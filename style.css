@@ -237,6 +237,24 @@ td.destaque-amarelo, td.destaque-amarelo input { background: var(--amarelo); }
 td.destaque-amarelo input { border-color: var(--amarelo-borda); }
 .inativo { color: var(--suave); }
 
+/* Análise Diretoria */
+.kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 12px; margin-bottom: 14px; }
+.kpi, .painel { min-width: 0; background: var(--superficie); border: 1px solid var(--linha); border-radius: var(--raio); padding: 14px 16px; }
+.kpi span, .kpi small { display: block; font-size: 13px; color: var(--suave); }
+.kpi strong { display: block; margin: 2px 0; font-size: 24px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.kpi--alta strong { color: var(--ambar); }
+.kpi--baixa strong { color: var(--verde); }
+.graficos { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 12px; margin-bottom: 14px; }
+.painel h3 { margin: 0 0 10px; font-size: 14px; font-weight: 600; color: var(--suave); }
+.painel__grafico { position: relative; height: 260px; }
+#tabela-dir td.fixa, #tabela-dir th.fixa { position: sticky; background: var(--superficie); z-index: 1; }
+#tabela-dir th.fixa { background: var(--fundo); z-index: 3; }
+#tabela-dir td.ctl { color: var(--suave); font-size: 13px; }
+#tabela-dir .f0 { left: 0; min-width: 90px; max-width: 90px; }
+#tabela-dir .f1 { left: 90px; }
+#tabela-dir tfoot td { font-weight: 600; background: var(--verde-fundo); color: var(--verde-escuro); border-top: 2px solid var(--verde); border-bottom: 0; }
+#tabela-dir tfoot td.fixa { background: var(--verde-fundo); }
+
 /* Diálogo */
 dialog { border: 1px solid var(--linha); border-radius: var(--raio); padding: 0; width: min(420px, 92vw); background: var(--superficie); color: var(--tinta); }
 dialog::backdrop { background: rgba(27, 42, 36, .45); }
@@ -248,6 +266,8 @@ dialog::backdrop { background: rgba(27, 42, 36, .45); }
 body[data-papel="lancador"] .so-matriz { display: none; }
 body:not([data-master="1"]) .so-master { display: none; }
 body[data-papel="matriz"] .so-lancador { display: none; }
+body:not([data-master="1"]):not([data-papel="diretor"]) .so-diretoria { display: none; }  /* Análise Diretoria: só master e diretor */
+body[data-papel="diretor"] .aba:not([data-aba="diretoria"]) { display: none; }          /* o diretor só tem essa aba */
 
 /* Satélite: lista de funcionários (amarelo = em aberto, verde = concluído) */
 .lista-sat { display: grid; gap: 8px; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); }

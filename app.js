@@ -87,8 +87,8 @@ async function iniciarApp() {
     // Competência padrão = mês atual (formato AAAA-MM)
     $("#competencia").value = new Date().toISOString().slice(0, 7);
 
-    await montarSeletoresUnidade();
-    await abrirAba(usuario.papel === "matriz" ? "funcionarios" : "lancamentos");
+    if (usuario.papel !== "diretor") await montarSeletoresUnidade(); // o diretor só usa a Análise Diretoria
+    await abrirAba(usuario.papel === "diretor" ? "diretoria" : usuario.papel === "matriz" ? "funcionarios" : "lancamentos");
 
     $("#tela-login").hidden = true;
     $("#tela-app").hidden = false;
@@ -124,9 +124,11 @@ function abrirAba(nome) {
     b.setAttribute("aria-selected", b.dataset.aba === nome));
   $("#aba-funcionarios").hidden = nome !== "funcionarios";
   $("#aba-lancamentos").hidden = nome !== "lancamentos";
+  $("#aba-diretoria").hidden = nome !== "diretoria";
   $("#aba-usuarios").hidden = nome !== "usuarios";
   $("#aba-log").hidden = nome !== "log";
   if (nome === "funcionarios") return carregarFuncionarios();
+  if (nome === "diretoria") return carregarDiretoria();
   if (nome === "usuarios") return carregarUsuarios();
   if (nome === "log") return carregarLog();
   return carregarLancamentos();
@@ -173,7 +175,7 @@ function desenharUsuarios() {
   $("#corpo-usuarios").innerHTML = lista.length ? lista.map((u) => `
     <tr class="${u.ativo ? "" : "inativo"}">
       <td>${esc(u.usuario)}</td><td>${esc(u.nome)}</td>
-      <td>${u.master ? "Master" : u.papel === "matriz" ? "Matriz" : "Lançador"}</td><td>${esc(u.unidade || "—")}</td>
+      <td>${u.master ? "Master" : { matriz: "Matriz", diretor: "Diretor" }[u.papel] ?? "Lançador"}</td><td>${esc(u.unidade || "—")}</td>
       <td>${u.ativo ? "Ativo" : "Desativado"}</td>
       <td><button class="btn" data-editar-usuario="${esc(u.usuario)}">Editar</button></td>
     </tr>`).join("") : `<tr><td colspan="6">Nenhum usuário encontrado.</td></tr>`;
@@ -663,6 +665,7 @@ function atualizarTela() {
   if (abaAtual === "funcionarios") carregarFuncionarios();
   else if (abaAtual === "usuarios") carregarUsuarios();
   else if (abaAtual === "log") carregarLog();
+  else if (abaAtual === "diretoria") { dir.cache.clear(); carregarDiretoria(); }
   else carregarLancamentos();
 }
 $("#btn-atualizar").addEventListener("click", atualizarTela);
@@ -701,6 +704,7 @@ function agendarAtualizacao() { clearTimeout(timerAuto); timerAuto = setTimeout(
 function iniciarObservacao() {
   pararObservacao?.();
   // O lançador só precisa saber do período e das linhas; a matriz também vê os lançamentos chegando.
+  if (usuario.papel === "diretor") return; // só consulta; não precisa acompanhar o tempo real
   const tabelas = usuario.papel === "matriz" ? ["periodos", "linhas_status", "lancamentos"] : ["periodos", "linhas_status"];
   pararObservacao = Dados.observar(tabelas, agendarAtualizacao);
 }
@@ -722,6 +726,7 @@ function aplicarTema(escuro) {
   raiz.dataset.tema = escuro ? "dark" : "";
   try { localStorage.setItem("tema", raiz.dataset.tema); } catch { /* sem armazenamento: vale só nesta sessão */ }
   $("#rotulo-tema").textContent = escuro ? "Modo claro" : "Modo escuro";
+  if (abaAtual === "diretoria") desenharDiretoria(); // os gráficos leem as cores do tema ao desenhar
 }
 
 async function cenaInterruptor(escurecer) {
@@ -799,3 +804,200 @@ $("#btn-tema").addEventListener("click", async () => {
   } finally { trocandoTema = false; }
 });
 $("#rotulo-tema").textContent = raiz.dataset.tema === "dark" ? "Modo claro" : "Modo escuro";
+
+/* ==========================================================
+   Aba Análise Diretoria (só o master e o perfil diretor): quanto foi pago, por mês, funcionário, unidade e rubrica.
+   Valor pago = soma das RUBRICAS (dados.js). Os registros de cada mês ficam em cache; só mudar o período busca de novo
+   (o botão Atualizar limpa o cache).
+   ========================================================== */
+const dir = { cache: new Map(), meses: [], anteriores: [], m: null, tok: 0, hora: null };
+const MES = ["jan", "fev", "mar", "abr", "mai", "jun", "jul", "ago", "set", "out", "nov", "dez"];
+const PALETA = ["#1E6B4E", "#C98A2B", "#3F7CAC", "#A34A6D", "#6B5CA5", "#7A8A83"];
+const rotuloMes = (c) => MES[+c.slice(5) - 1] + "/" + c.slice(2, 4);
+const fmtComp = (d) => d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0");
+const somaMeses = (c, k) => fmtComp(new Date(+c.slice(0, 4), +c.slice(5) - 1 + k, 1));
+const mesesDe = (ini, fim) => { const r = []; for (let c = ini; c <= fim; c = somaMeses(c, 1)) r.push(c); return r; };
+const selTexto = (id) => $(id).selectedOptions[0]?.text ?? "";
+const msgDir = (t) => { $("#msg-dir").textContent = t; $("#msg-dir").hidden = !t; };
+
+$("#dir-rubrica").innerHTML = '<option value="">Todas (total geral)</option>' +
+  RUBRICAS.map(([id, nome]) => `<option value="${id}">${esc(nome)}</option>`).join("");
+
+function aplicarPreset() {
+  const p = $("#dir-periodo").value, hoje = fmtComp(new Date());
+  if (p === "manual") return;
+  $("#dir-ate").value = hoje;
+  $("#dir-de").value = p === "ano" ? hoje.slice(0, 4) + "-01" : somaMeses(hoje, 1 - Number(p));
+}
+
+async function carregarDiretoria() {
+  if (!$("#dir-de").value) aplicarPreset();
+  const de = $("#dir-de").value, ate = $("#dir-ate").value, meses = de && ate ? mesesDe(de, ate) : [];
+  if (!meses.length || meses.length > 12) return msgDir("Escolha de 1 a 12 meses (o mês inicial não pode ser depois do final).");
+  // Período anterior = mesma quantidade de meses logo antes do escolhido (para o comparativo)
+  const n = meses.length, anteriores = mesesDe(somaMeses(meses[0], -n), somaMeses(meses[0], -1));
+  const tok = ++dir.tok, faltam = [...anteriores, ...meses].filter((c) => !dir.cache.has(c));
+  if (faltam.length) {
+    msgDir("Carregando…");
+    try {
+      const regs = await Dados.painel(faltam);
+      if (tok !== dir.tok) return; // o período mudou enquanto carregava
+      faltam.forEach((c) => dir.cache.set(c, []));
+      regs.forEach((r) => dir.cache.get(r.competencia).push(r));
+      dir.hora = new Date();
+    } catch (err) { return msgDir(err.message); }
+  }
+  Object.assign(dir, { meses, anteriores });
+
+  const unidade = $("#dir-unidade").value, funcao = $("#dir-funcao").value;
+  const unidades = [...new Set(meses.flatMap((c) => dir.cache.get(c)).map((r) => r.unidade))].sort();
+  $("#dir-unidade").innerHTML = '<option value="">Todas as unidades</option>' + unidades.map((u) => `<option>${esc(u)}</option>`).join("");
+  if (unidades.includes(unidade)) $("#dir-unidade").value = unidade;
+  const funcoes = [...new Set(meses.flatMap((c) => dir.cache.get(c)).map((r) => r.funcao).filter(Boolean))].sort((a, b) => a.localeCompare(b, "pt-BR"));
+  $("#dir-funcao").innerHTML = '<option value="">Todas as funções</option>' + funcoes.map((f) => `<option>${esc(f)}</option>`).join("");
+  if (funcoes.includes(funcao)) $("#dir-funcao").value = funcao;
+  desenharDiretoria();
+}
+
+/* Registros dos meses pedidos, com os filtros de unidade, função e busca */
+function filtrarDiretoria(comps) {
+  const uni = $("#dir-unidade").value, fun = $("#dir-funcao").value, q = $("#dir-busca").value.trim().toLowerCase();
+  return comps.flatMap((c) => dir.cache.get(c) || []).filter((r) =>
+    (!uni || r.unidade === uni) && (!fun || r.funcao === fun) &&
+    (!q || String(r.nome).toLowerCase().includes(q) || String(r.codigo).toLowerCase().includes(q)));
+}
+
+function desenharDiretoria() {
+  const { meses } = dir, n = meses.length;
+  if (!n) return;
+  const rub = $("#dir-rubrica").value, css = (v) => getComputedStyle(raiz).getPropertyValue(v).trim();
+  const valorDe = (r) => rub ? r.g[rub] : Object.values(r.g).reduce((a, b) => a + b, 0);
+  const regs = filtrarDiretoria(meses);
+
+  // Matriz: uma linha por funcionário (unidade e função do mês mais recente). Cada mês tem 2 colunas: valor pago e Controle (texto do Nice)
+  const porFunc = new Map();
+  regs.forEach((r) => {
+    const l = porFunc.get(r.codigo) ?? { codigo: r.codigo, mes: {}, ctl: {} };
+    Object.assign(l, { nome: r.nome, funcao: r.funcao, unidade: r.unidade });
+    l.mes[r.competencia] = (l.mes[r.competencia] || 0) + valorDe(r);
+    const nice = String(r.v.nice ?? "").trim();
+    if (nice) l.ctl[r.competencia] = l.ctl[r.competencia] ? l.ctl[r.competencia] + " / " + nice : nice;
+    porFunc.set(r.codigo, l);
+  });
+  const iv = (i) => 4 + 2 * i, it = 4 + 2 * n; // coluna do valor do mês i; coluna do total (a média vem logo depois)
+  const corpo = [...porFunc.values()].map((l) => {
+    const total = meses.reduce((s, c) => s + (l.mes[c] || 0), 0);
+    return [l.codigo, l.nome, l.unidade, l.funcao, ...meses.flatMap((c) => [l.mes[c] || 0, l.ctl[c] || ""]), total, total / n];
+  }).filter((l) => Math.abs(l[it]) > 0.004).sort((a, b) => String(a[1]).localeCompare(String(b[1]), "pt-BR"));
+  const soma = (i) => corpo.reduce((s, l) => s + l[i], 0);
+  const rodape = ["Total geral", "", "", "", ...meses.flatMap((_, i) => [soma(iv(i)), ""]), soma(it), soma(it) / n];
+  const previa = meses.map((c) => regs.some((r) => r.competencia === c && r.previa));
+  const rotulos = meses.map((c, i) => rotuloMes(c) + (previa[i] ? "*" : ""));
+  const cab = ["Matrícula", "Nome", "Unidade", "Função", ...rotulos.flatMap((t) => [t, "Controle"]), "Total no período", "Média mensal"];
+  const tipo = (i) => i < 4 ? "id" : i >= it ? "total" : (i - 4) % 2 ? "ctl" : "mes";
+  const txt = (v, i) => { const t = tipo(i); return t === "id" || t === "ctl" ? String(v) : (v || t === "total") ? moeda(v) : "–"; }; // mês sem valor aparece como "–"
+  dir.m = { cab, corpo, rodape, tipo, previa: previa.some(Boolean), fmt: (l) => l.map(txt) };
+
+  const cls = (i) => i === 0 ? "fixa f0" : i === 1 ? "fixa f1" : tipo(i) === "ctl" ? "ctl" : i > 3 ? "num" : "";
+  const linha = (l) => "<tr>" + l.map((v, i) => `<td class="${cls(i)}">${esc(txt(v, i))}</td>`).join("") + "</tr>";
+  $("#dir-cab").innerHTML = "<tr>" + cab.map((t, i) => `<th class="${cls(i)}">${esc(t)}</th>`).join("") + "</tr>";
+  $("#dir-corpo").innerHTML = corpo.length ? corpo.map(linha).join("")
+    : `<tr><td colspan="${cab.length}">Nenhum valor encontrado para estes filtros.</td></tr>`;
+  $("#dir-rodape").innerHTML = corpo.length ? linha(rodape) : "";
+
+  // Indicadores
+  const total = rodape[it], totalAnt = filtrarDiretoria(dir.anteriores).reduce((s, r) => s + valorDe(r), 0);
+  const rubs = RUBRICAS.filter(([id]) => !rub || id === rub).map(([id, nome]) => [nome, regs.reduce((s, r) => s + r.g[id], 0), id]);
+  const maior = rubs.filter(([, , id]) => id !== "salario").sort((a, b) => b[1] - a[1])[0]; // o salário não conta no "maior custo"
+  const varPct = totalAnt ? (total / totalAnt - 1) * 100 : null;
+  const kpi = (rot, val, sub, c = "") => `<div class="kpi ${c}"><span>${rot}</span><strong>${esc(val)}</strong><small>${esc(sub)}</small></div>`;
+  $("#dir-kpis").innerHTML =
+    kpi("Total pago no período", moeda(total), `${rotuloMes(meses[0])} a ${rotuloMes(meses[n - 1])}`) +
+    kpi("Média por funcionário", moeda(corpo.length ? total / corpo.length : 0), `${corpo.length} funcionário(s) com valor`) +
+    kpi("Maior custo por tipo de pag.", maior?.[1] > 0 ? moeda(maior[1]) : "—", maior?.[1] > 0 ? `${maior[0]} · ${Math.round(maior[1] / total * 100)}% do total` : "") +
+    kpi("Comparativo vs período anterior", varPct === null ? "—" : (varPct > 0 ? "+" : "") + varPct.toLocaleString("pt-BR", { maximumFractionDigits: 1 }) + "%",
+        `Anterior (${rotuloMes(dir.anteriores[0])} a ${rotuloMes(dir.anteriores[n - 1])}): ${moeda(totalAnt)}`,
+        varPct === null ? "" : varPct > 0 ? "kpi--alta" : "kpi--baixa");
+
+  // Gráficos (as cores vêm do tema atual)
+  const somaPor = (chave) => {
+    const m = new Map();
+    regs.forEach((r) => m.set(r[chave], (m.get(r[chave]) || 0) + valorDe(r)));
+    return [...m].filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1]);
+  };
+  const unid = somaPor("unidade"), func = somaPor("funcao").slice(0, 8), comp = rubs.filter(([, v]) => v > 0), verde = css("--verde");
+  Chart.defaults.color = css("--suave"); Chart.defaults.borderColor = css("--linha"); Chart.defaults.font.family = css("--fonte");
+  grafico("gr-evolucao", "bar", rotulos, meses.map((_, i) => rodape[iv(i)]), verde);
+  grafico("gr-unidade", "bar", unid.map(([k]) => k), unid.map(([, v]) => v), verde, true);
+  grafico("gr-rubrica", "doughnut", comp.map(([k]) => k), comp.map(([, v]) => v), PALETA);
+  grafico("gr-funcao", "bar", func.map(([k]) => k || "(sem função)"), func.map(([, v]) => v), verde, true);
+
+  // Nota de rodapé
+  msgDir("");
+  $("#dir-nota").textContent = `Dados carregados às ${dir.hora.toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })} (o botão Atualizar recarrega).` +
+    (dir.m.previa ? "  * Mês com valores calculados ao vivo (não encerrado em todas as filiais): pode mudar." : "");
+}
+
+const graficos = {};
+function grafico(id, tipo, rotulos, dados, cor, horizontal = false) {
+  graficos[id]?.destroy();
+  const rosca = tipo === "doughnut", eixo = horizontal ? "x" : "y";
+  graficos[id] = new Chart($("#" + id), {
+    type: tipo,
+    data: { labels: rotulos, datasets: [{ data: dados, backgroundColor: cor, borderColor: rosca ? getComputedStyle(raiz).getPropertyValue("--superficie").trim() : undefined, borderRadius: rosca ? 0 : 3 }] },
+    options: {
+      indexAxis: horizontal ? "y" : "x", maintainAspectRatio: false,
+      plugins: { legend: { display: rosca, position: "bottom" }, tooltip: { callbacks: { label: (c) => " " + moeda(rosca ? c.parsed : c.parsed[eixo]) } } },
+      scales: rosca ? {} : { [eixo]: { ticks: { callback: (v) => v.toLocaleString("pt-BR", { notation: "compact" }) } } },
+    },
+  });
+}
+
+$("#dir-periodo").addEventListener("change", () => { aplicarPreset(); carregarDiretoria(); });
+["#dir-de", "#dir-ate"].forEach((s) => $(s).addEventListener("change", () => { $("#dir-periodo").value = "manual"; carregarDiretoria(); }));
+["#dir-unidade", "#dir-funcao", "#dir-rubrica"].forEach((s) => $(s).addEventListener("change", desenharDiretoria));
+let timerBusca;
+$("#dir-busca").addEventListener("input", () => { clearTimeout(timerBusca); timerBusca = setTimeout(desenharDiretoria, 200); });
+
+/* Exportações: usam a mesma matriz (dir.m) que está na tela */
+const nomeArquivoDir = (ext) => `analise-diretoria_${$("#dir-de").value}_a_${$("#dir-ate").value}.${ext}`;
+const textoFiltros = () => `Período: ${rotuloMes(dir.meses[0])} a ${rotuloMes(dir.meses[dir.meses.length - 1])}  |  Unidade: ${selTexto("#dir-unidade")}  |  Tipo de Pag.: ${selTexto("#dir-rubrica")}  |  Função: ${selTexto("#dir-funcao")}` +
+  ($("#dir-busca").value.trim() ? `  |  Busca: ${$("#dir-busca").value.trim()}` : "");
+const NOTA_PREVIA = "* Mês com valores calculados ao vivo (não encerrado em todas as filiais).";
+
+$("#btn-dir-xlsx").addEventListener("click", () => {
+  const m = dir.m; if (!m) return;
+  const ws = XLSX.utils.aoa_to_sheet([m.cab, ...m.corpo, m.rodape, ...(m.previa ? [[], [NOTA_PREVIA]] : [])]);
+  for (let r = 1; r <= m.corpo.length + 1; r++) for (let c = 4; c < m.cab.length; c++) {
+    const cel = ws[XLSX.utils.encode_cell({ r, c })];
+    if (cel && m.tipo(c) !== "ctl") cel.z = '"R$" #,##0.00';
+  }
+  ws["!cols"] = m.cab.map((_, i) => ({ wch: i === 1 ? 32 : i < 4 ? 16 : m.tipo(i) === "ctl" ? 14 : 15 }));
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, ws, "Análise Diretoria");
+  XLSX.writeFile(wb, nomeArquivoDir("xlsx"));
+});
+
+$("#btn-dir-pdf").addEventListener("click", () => {
+  const m = dir.m; if (!m) return;
+  const doc = new window.jspdf.jsPDF({ orientation: "landscape", unit: "mm", format: "a4" });
+  const filtros = doc.splitTextToSize(textoFiltros(), 269);
+  doc.setFontSize(14); doc.text("Análise Diretoria — valores pagos", 14, 14);
+  doc.setFontSize(9);
+  doc.text(`Emitido em ${new Date().toLocaleString("pt-BR")} por ${usuario.nome}`, 14, 20);
+  doc.text(filtros, 14, 25);
+  doc.autoTable({
+    startY: 26 + filtros.length * 4, head: [m.cab], body: m.corpo.map(m.fmt), foot: m.corpo.length ? [m.fmt(m.rodape)] : [],
+    showFoot: "lastPage", margin: 14,
+    styles: { fontSize: m.cab.length > 16 ? 6 : 7, cellPadding: 1.6 },
+    headStyles: { fillColor: [20, 80, 58] },
+    footStyles: { fillColor: [221, 239, 230], textColor: [20, 80, 58], fontStyle: "bold" },
+    didParseCell: (d) => { if (["mes", "total"].includes(m.tipo(d.column.index))) d.cell.styles.halign = "right"; },
+  });
+  const paginas = doc.getNumberOfPages();
+  for (let i = 1; i <= paginas; i++) {
+    doc.setPage(i); doc.setFontSize(8);
+    doc.text((m.previa ? NOTA_PREVIA + "   " : "") + `Página ${i} de ${paginas}`, 283, 203, { align: "right" });
+  }
+  doc.save(nomeArquivoDir("pdf"));
+});

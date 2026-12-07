@@ -56,6 +56,7 @@
       <nav class="abas">
         <button class="aba so-matriz" data-aba="funcionarios">Funcionários</button>
         <button class="aba" data-aba="lancamentos">Lançamentos</button>
+        <button class="aba so-diretoria" data-aba="diretoria">Análise Diretoria</button>
         <button class="aba so-matriz" data-aba="usuarios">Usuários</button>
         <button class="aba so-master" data-aba="log">Log</button>
       </nav>
@@ -116,6 +117,44 @@
         </div>
       </section>
 
+      <!-- Aba: análise para a diretoria (só a matriz): valor pago por mês, funcionário, unidade e rubrica -->
+      <section id="aba-diretoria" hidden>
+        <div class="barra">
+          <label>Período
+            <select id="dir-periodo">
+              <option value="4">Últimos 4 meses</option><option value="6">Últimos 6 meses</option>
+              <option value="ano">Ano atual</option><option value="manual">Escolher meses</option>
+            </select>
+          </label>
+          <label>De <input id="dir-de" type="month"></label>
+          <label>Até <input id="dir-ate" type="month"></label>
+          <label>Unidade <select id="dir-unidade"></select></label>
+          <label>Tipo de Pag. <select id="dir-rubrica"></select></label>
+          <label>Função <select id="dir-funcao"></select></label>
+          <input id="dir-busca" type="search" placeholder="Buscar funcionário (nome ou matrícula)">
+          <span class="acoes">
+            <button id="btn-dir-xlsx" class="btn" type="button">Exportar Excel</button>
+            <button id="btn-dir-pdf" class="btn" type="button">Exportar PDF</button>
+          </span>
+        </div>
+        <p id="msg-dir" class="aviso" role="status" hidden></p>
+        <div id="dir-kpis" class="kpis"></div>
+        <div class="graficos">
+          <div class="painel"><h3>Evolução mensal</h3><div class="painel__grafico"><canvas id="gr-evolucao"></canvas></div></div>
+          <div class="painel"><h3>Custo por unidade</h3><div class="painel__grafico"><canvas id="gr-unidade"></canvas></div></div>
+          <div class="painel"><h3>Composição por tipo de pagamento</h3><div class="painel__grafico"><canvas id="gr-rubrica"></canvas></div></div>
+          <div class="painel"><h3>Custo por função (maiores)</h3><div class="painel__grafico"><canvas id="gr-funcao"></canvas></div></div>
+        </div>
+        <div class="tabela-rolagem">
+          <table id="tabela-dir">
+            <thead id="dir-cab"></thead>
+            <tbody id="dir-corpo"></tbody>
+            <tfoot id="dir-rodape"></tfoot>
+          </table>
+        </div>
+        <p id="dir-nota" class="contagem"></p>
+      </section>
+
       <!-- Aba: logins e senhas (só a matriz) -->
       <section id="aba-usuarios" hidden>
         <div class="barra">
@@ -160,6 +199,7 @@
         <select id="u-papel">
           <option value="lancador">Lançador (filial)</option>
           <option value="matriz">Matriz</option>
+          <option value="diretor">Diretor (só a Análise Diretoria)</option>
         </select>
       </label>
       <label id="u-unidade-box">Unidade (filial)
@@ -273,6 +313,11 @@
   </script>
   <!-- dados.js primeiro (camada de dados), depois app.js (telas) -->
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.118.0"></script>
+  <!-- Análise Diretoria: gráficos e exportação -->
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.8.2/jspdf.plugin.autotable.min.js"></script>
   <script src="dados.js" onerror="falhaCarga('dados.js')"></script>
   <script src="app.js" onerror="falhaCarga('app.js')"></script>
 </body>
